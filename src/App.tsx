@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useSiteContent } from './context/ContentContext';
 import { Skiper10Preloader, SkiperTextRoll } from './components/SkiperComponents';
+import { LogoIntro } from './components/LogoIntro';
 import {
   sanitizeText,
   validatePhoneNumber,
@@ -191,11 +192,11 @@ export function App() {
   const [loaderKey, setLoaderKey] = useState(0);
   const [loaderText, setLoaderText] = useState('WHITE HORSE VENTURES');
 
-  // Open enquiry popup every time the site loads/refreshes right after the Skiper10 opening animation
+  // Open enquiry popup every time the site loads/refreshes right after the opening logo intro
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setInquiryPopupOpen(true);
-    }, 2600);
+    }, 1700);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -454,7 +455,11 @@ export function App() {
 
   return (
     <div className="relative w-full min-h-screen overflow-x-clip text-[#231f18] selection:bg-[#d4af37]/25">
-      <Skiper10Preloader key={`skiper-loader-${loaderKey}`} brandText={loaderText} />
+      {loaderKey === 0 ? (
+        <LogoIntro />
+      ) : (
+        <Skiper10Preloader key={`skiper-loader-${loaderKey}`} brandText={loaderText} />
+      )}
 
       <div className="minimal-bg" aria-hidden="true" />
 
