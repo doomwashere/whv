@@ -25,6 +25,8 @@ import {
 import { useSiteContent } from './context/ContentContext';
 import { Skiper10Preloader, SkiperTextRoll } from './components/SkiperComponents';
 import { LogoIntro } from './components/LogoIntro';
+import { submitInquiry } from './services/inquiryApi';
+import type { InquiryResult } from './services/inquiryApi';
 import {
   sanitizeText,
   validatePhoneNumber,
@@ -191,6 +193,9 @@ export function App() {
   const [activeSection, setActiveSection] = useState<string>('home');
   const [loaderKey, setLoaderKey] = useState(0);
   const [loaderText, setLoaderText] = useState('WHITE HORSE VENTURES');
+  // 'intro' is the first-load logo animation (also replayed by Home); 'section' is the Skiper loader for other nav items.
+  const [loaderMode, setLoaderMode] = useState<'intro' | 'section'>('intro');
+  const [introKey, setIntroKey] = useState(0);
 
   // Open enquiry popup every time the site loads/refreshes right after the opening logo intro
   useEffect(() => {
@@ -215,6 +220,8 @@ export function App() {
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [submittedChannel, setSubmittedChannel] = useState<'whatsapp' | 'email' | null>(null);
+  const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastValidLead, setLastValidLead] = useState<{
     name: string;
     phone: string;
@@ -233,6 +240,7 @@ export function App() {
     }
     if (withLoader && NAV_LOADER_LABELS[id]) {
       setLoaderText(NAV_LOADER_LABELS[id]);
+      setLoaderMode('section');
       setLoaderKey((k) => k + 1);
       window.setTimeout(() => {
         const el = document.getElementById(id);
@@ -244,6 +252,20 @@ export function App() {
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+  };
+
+  const handleNavClick = (id: string) => {
+    if (id !== 'home') {
+      scrollToSection(id, undefined, true);
+      return;
+    }
+    setMobileMenuOpen(false);
+    setActiveSection('home');
+    setLoaderMode('intro');
+    setIntroKey((k) => k + 1);
+    window.setTimeout(() => {
+      document.getElementById('home')?.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'start' });
+    }, 450);
   };
 
   const toWhatsAppNumber = (raw: string, fallback: string) => {
@@ -311,7 +333,7 @@ export function App() {
     return lines.join('\n');
   };
 
-  const dispatchLeadInBackground = (
+  const dispatchLead = async (
     name: string,
     phone: string,
     email: string,
@@ -319,48 +341,38 @@ export function App() {
     slot: string,
     notes: string,
     channel: string
-  ) => {
-    try {
-      const existing = JSON.parse(localStorage.getItem('whv_client_leads') || '[]');
-      existing.unshift({
-        id: Date.now().toString(),
-        name,
-        phone,
-        email,
-        interest,
-        slot,
-        notes,
-        channel,
-        createdAt: new Date().toISOString(),
-      });
-      localStorage.setItem('whv_client_leads', JSON.stringify(existing.slice(0, 100)));
-    } catch {
-      // Ignore storage errors
-    }
-
-    try {
-      fetch(`https://formsubmit.co/ajax/${encodeURIComponent(primaryEmail)}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          _subject: `New Inquiry Registration: ${interest} — ${name}`,
-          _cc: ccEmailAddress,
-          _template: 'table',
-          Customer_Name: name,
-          Customer_Phone: phone,
-          Customer_Email: email || 'Not provided',
-          Advisory_Service: interest,
-          Preferred_Slot: slot,
-          Notes: notes || 'None',
-          Submitted_Via: channel,
-        }),
-      }).catch(() => {});
-    } catch {
-      // Silent fallback
-    }
+  ): Promise<InquiryResult> => {
+    // The same-origin API is the only automatic delivery path. Never forward customer
+    // data to an unconfigured third-party relay.
+    const result = await submitInquiry({
+      fullName: name,
+      phone,
+      email,
+      serviceOfInterest: interest,
+      preferredTime: slot,
+      notes,
+      website_hp: formData.website_hp,
+      channel,
+    });
+    const deliveredTo = result.status === 'sent'
+      ? [result.channels.gmail ? 'Gmail' : '', result.channels.whatsapp ? 'WhatsApp' : ''].filter(Boolean).join(' and ')
+      : '';
+    const partiallyDeliveredTo = result.status === 'partial'
+      ? [result.channels.gmail ? 'Gmail' : '', result.channels.whatsapp ? 'WhatsApp' : ''].filter(Boolean).join(' and ')
+      : '';
+    const messages: Record<InquiryResult['status'], string> = {
+      sent: deliveredTo
+        ? `Inquiry ${result.status === 'sent' ? result.inquiryId : ''} delivered to ${deliveredTo}.`
+        : 'Thank you. Your inquiry has been received.',
+      partial: `Inquiry ${result.status === 'partial' ? result.inquiryId : ''} reached ${partiallyDeliveredTo || 'one channel'}. ${result.status === 'partial' ? result.failed.join(', ') : 'Another channel'} could not receive it. Retry by submitting again shortly.`,
+      not_configured: 'The inquiry service is not configured yet. Please contact the advisory desk directly.',
+      rejected: result.status === 'rejected' && result.error === 'rate_limited'
+        ? `Too many requests. Please retry in ${result.retryAfter ?? 'a few'} seconds.`
+        : 'The inquiry could not be sent. Please review the details and try again.',
+      unreachable: 'The inquiry service could not be reached. Your details were not confirmed as delivered; please try again.',
+    };
+    setDeliveryNotice(messages[result.status]);
+    return result;
   };
 
   const openExternalUrlReliably = (url: string, newTab: boolean = true) => {
@@ -381,6 +393,7 @@ export function App() {
     channelKey: 'whatsapp' = 'whatsapp'
   ) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const checked = validateAndSanitizeForm();
     if (!checked.valid) return;
 
@@ -398,7 +411,9 @@ export function App() {
       notes,
       summary,
     });
-    dispatchLeadInBackground(
+    setDeliveryNotice(null);
+    setIsSubmitting(true);
+    void dispatchLead(
       checked.name,
       checked.phone,
       checked.email,
@@ -406,7 +421,8 @@ export function App() {
       slot,
       notes,
       channelKey
-    );
+    ).catch(() => setDeliveryNotice('The inquiry could not be processed. Please try again.'))
+      .finally(() => setIsSubmitting(false));
     openExternalUrlReliably(
       `https://wa.me/${targetNumber}?text=${encodeURIComponent(summary)}`,
       true
@@ -416,6 +432,7 @@ export function App() {
 
   const handleEmailSubmit = (e: React.MouseEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const checked = validateAndSanitizeForm();
     if (!checked.valid) return;
 
@@ -433,7 +450,9 @@ export function App() {
       notes,
       summary,
     });
-    dispatchLeadInBackground(
+    setDeliveryNotice(null);
+    setIsSubmitting(true);
+    void dispatchLead(
       checked.name,
       checked.phone,
       checked.email,
@@ -441,7 +460,8 @@ export function App() {
       slot,
       notes,
       'email'
-    );
+    ).catch(() => setDeliveryNotice('The inquiry could not be processed. Please try again.'))
+      .finally(() => setIsSubmitting(false));
 
     const subject = encodeURIComponent(`Inquiry Registration: ${interest} — ${checked.name}`);
     const body = encodeURIComponent(summary.replace(/\*/g, ''));
@@ -455,8 +475,8 @@ export function App() {
 
   return (
     <div className="relative w-full min-h-screen overflow-x-clip text-[#231f18] selection:bg-[#d4af37]/25">
-      {loaderKey === 0 ? (
-        <LogoIntro />
+      {loaderMode === 'intro' ? (
+        <LogoIntro key={`logo-intro-${introKey}`} />
       ) : (
         <Skiper10Preloader key={`skiper-loader-${loaderKey}`} brandText={loaderText} />
       )}
@@ -473,7 +493,7 @@ export function App() {
             >
               <button
                 type="button"
-                onClick={() => scrollToSection('home', undefined, true)}
+                onClick={() => handleNavClick('home')}
                 aria-label="White Horse Ventures — Home"
                 className="flex items-center gap-2 sm:gap-2.5 shrink-0 group focus:outline-none cursor-pointer"
               >
@@ -501,7 +521,7 @@ export function App() {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => scrollToSection(item.id, undefined, true)}
+                      onClick={() => handleNavClick(item.id)}
                       className={`px-4 py-2 rounded-full text-[14px] font-semibold whitespace-nowrap transition-all cursor-pointer ${
                         isActive
                           ? 'bg-[#0B1528] text-[#e8c96c] border border-[#d4af37]/40'
@@ -548,7 +568,7 @@ export function App() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => scrollToSection(item.id, undefined, true)}
+                    onClick={() => handleNavClick(item.id)}
                     className="w-full text-left px-4 py-2.5 rounded-xl text-[14px] font-semibold text-[#0B1528] hover:bg-[#fbf6e8] hover:text-[#9a7211] transition-colors cursor-pointer"
                   >
                     {item.label}
@@ -1375,17 +1395,27 @@ export function App() {
                   </div>
                 )}
 
+                {deliveryNotice && (
+                  <p role="status" aria-live="polite" className="text-[13px] text-[#5c5240]">
+                    {deliveryNotice}
+                  </p>
+                )}
+
                 <div className="pt-2 flex flex-col sm:flex-row gap-3">
                   <button
                     type="submit"
+                    disabled={isSubmitting}
+                    aria-busy={isSubmitting}
                     className="flex-1 ink-pill-btn py-3.5 px-5 text-[14px] inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <MessageSquare className="w-4 h-4" />
-                    <span>WhatsApp Advisory ({content.contact.advisoryPhone})</span>
+                    <span>{isSubmitting ? 'Sending inquiry…' : `WhatsApp Advisory (${content.contact.advisoryPhone})`}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleEmailSubmit}
+                    disabled={isSubmitting}
+                    aria-busy={isSubmitting}
                     className="px-6 py-3.5 rounded-full bg-[#0B1528] hover:bg-[#132542] text-[#e8c96c] border border-[#d4af37]/40 text-[14px] font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
@@ -1625,17 +1655,27 @@ export function App() {
                   </div>
                 )}
 
+                {deliveryNotice && (
+                  <p role="status" aria-live="polite" className="text-[12.5px] text-[#5c5240]">
+                    {deliveryNotice}
+                  </p>
+                )}
+
                 <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
                   <button
                     type="submit"
+                    disabled={isSubmitting}
+                    aria-busy={isSubmitting}
                     className="flex-1 ink-pill-btn py-3 px-4 text-[13.5px] inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <MessageSquare className="w-4 h-4" />
-                    <span>WhatsApp Desk</span>
+                    <span>{isSubmitting ? 'Sending inquiry…' : 'WhatsApp Desk'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleEmailSubmit}
+                    disabled={isSubmitting}
+                    aria-busy={isSubmitting}
                     className="px-5 py-3 rounded-full bg-[#0B1528] hover:bg-[#132542] text-[#e8c96c] border border-[#d4af37]/40 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
