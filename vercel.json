@@ -27,13 +27,30 @@
         {
           "key": "Referrer-Policy",
           "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=()"
+        },
+        {
+          "key": "Content-Security-Policy-Report-Only",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://images.unsplash.com https://*.supabase.co; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' https://formsubmit.co https://*.supabase.co; frame-src https://maps.google.com https://www.google.com; form-action 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
         }
       ]
     }
   ],
+  "functions": {
+    "api/inquiries.ts": {
+      "maxDuration": 20
+    }
+  },
   "rewrites": [
     {
-      "source": "/((?!assets/|projects/|services/|data/|flux\\.mp4|whv-logo.*\\.png|whv-wordmark.*\\.(?:png|jpg)|favicon.*\\.(?:svg|png|ico)).*)",
+      "source": "/((?!api(?:/|$)|assets/|projects/|services/|data/|flux\\.mp4|whv-logo.*\\.png|whv-wordmark.*\\.(?:png|jpg)|favicon.*\\.(?:svg|png|ico)|apple-touch-icon.*\\.png).*)",
       "destination": "/index.html"
     }
   ]
